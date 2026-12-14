@@ -16,6 +16,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
+	"sort"
 
 	"github.com/Tener/go-binary-compression/bcj"
 	"github.com/Tener/go-binary-compression/pcln"
@@ -31,6 +32,31 @@ type Envelope struct {
 	PclnSize uint64
 	XformLen uint64
 	PclnMeta pcln.Meta
+	Tables   [len(tableNames)]sectionRange
+}
+
+type section struct {
+	sectionRange
+	kind  string
+	table int
+}
+
+func (e Envelope) sections(rawSize uint64) ([]section, error) {
+	list := []section{{sectionRange{e.TextOff, e.TextSize}, "text", 0}, {sectionRange{e.PclnOff, e.PclnSize}, "pcln", 0}}
+	for i, t := range e.Tables {
+		if t.Size > 0 {
+			list = append(list, section{t, "table", i})
+		}
+	}
+	sort.SliceStable(list, func(i, j int) bool { return list[i].Offset < list[j].Offset })
+	var end uint64
+	for _, s := range list {
+		if s.Offset < end || s.Offset > rawSize || s.Size > rawSize-s.Offset {
+			return nil, fmt.Errorf("invalid %s section range", s.kind)
+		}
+		end = s.Offset + s.Size
+	}
+	return list, nil
 }
 
 // Size returns the on-wire byte length of the Envelope struct.
@@ -54,47 +80,47 @@ func Encode(rawELF []byte) ([]byte, error) {
 		return nil, fmt.Errorf("missing .gopclntab section")
 	}
 
-	pclnBytes := make([]byte, ps.Size)
-	copy(pclnBytes, rawELF[ps.Offset:ps.Offset+ps.Size])
-	xformedPcln, meta, err := pcln.Encode(pclnBytes)
+	env := Envelope{TextOff: ts.Offset, TextSize: ts.Size, PclnOff: ps.Offset, PclnSize: ps.Size}
+	for i, name := range tableNames {
+		if t := f.Section(name); t != nil && t.Type != elf.SHT_NOBITS {
+			env.Tables[i] = sectionRange{t.Offset, t.Size}
+		}
+	}
+	sections, err := env.sections(uint64(len(rawELF)))
+	if err != nil {
+		return nil, err
+	}
+	xformedPcln, meta, err := pcln.Encode(rawELF[ps.Offset : ps.Offset+ps.Size])
 	if err != nil {
 		return nil, fmt.Errorf("pcln encode: %w", err)
 	}
-
-	env := Envelope{
-		BodySize: uint64(len(rawELF)) - ps.Size + uint64(len(xformedPcln)),
-		TextOff:  ts.Offset,
-		TextSize: ts.Size,
-		PclnOff:  ps.Offset,
-		PclnSize: ps.Size,
-		XformLen: uint64(len(xformedPcln)),
-		PclnMeta: meta,
-	}
-
+	env.XformLen = uint64(len(xformedPcln))
+	env.BodySize = uint64(len(rawELF)) - ps.Size + env.XformLen
+	env.PclnMeta = meta
 	var out bytes.Buffer
 	if err := binary.Write(&out, binary.LittleEndian, env); err != nil {
 		return nil, err
 	}
 
-	// Emit raw-file bytes in file-offset order, substituting the
-	// transformed/BCJ-encoded slices as we encounter their ranges.
-	text := make([]byte, ts.Size)
-	copy(text, rawELF[ts.Offset:ts.Offset+ts.Size])
-	bcj.Encode(text)
-
-	if ps.Offset < ts.Offset {
-		out.Write(rawELF[:ps.Offset])
-		out.Write(xformedPcln)
-		out.Write(rawELF[ps.Offset+ps.Size : ts.Offset])
-		out.Write(text)
-		out.Write(rawELF[ts.Offset+ts.Size:])
-	} else {
-		out.Write(rawELF[:ts.Offset])
-		out.Write(text)
-		out.Write(rawELF[ts.Offset+ts.Size : ps.Offset])
-		out.Write(xformedPcln)
-		out.Write(rawELF[ps.Offset+ps.Size:])
+	var off uint64
+	for _, section := range sections {
+		out.Write(rawELF[off:section.Offset])
+		off = section.Offset + section.Size
+		raw := rawELF[section.Offset:off]
+		switch section.kind {
+		case "text":
+			text := bytes.Clone(raw)
+			bcj.Encode(text)
+			out.Write(text)
+		case "pcln":
+			out.Write(xformedPcln)
+		case "table":
+			if err := transformTable(&out, bytes.NewReader(raw), section.Size, section.table, true); err != nil {
+				return nil, err
+			}
+		}
 	}
+	out.Write(rawELF[off:])
 	return out.Bytes(), nil
 }
 

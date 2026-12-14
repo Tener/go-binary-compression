@@ -31,14 +31,9 @@ func decode(w io.Writer, r io.Reader, size int64, known bool) error {
 		return fmt.Errorf("invalid transformed or original pcln size")
 	}
 	rawSize := bodySize - env.XformLen + env.PclnSize
-	if env.TextOff > rawSize || env.TextSize > rawSize-env.TextOff ||
-		env.PclnOff > rawSize || env.PclnSize > rawSize-env.PclnOff {
-		return fmt.Errorf("section outside original file")
-	}
-	textEnd := env.TextOff + env.TextSize
-	pclnEnd := env.PclnOff + env.PclnSize
-	if env.TextOff < pclnEnd && env.PclnOff < textEnd {
-		return fmt.Errorf("overlapping text and pcln sections")
+	sections, err := env.sections(rawSize)
+	if err != nil {
+		return err
 	}
 	restoredPclnSize := uint64(0)
 	for _, n := range []uint64{env.PclnMeta.HeaderSize, env.PclnMeta.PctabSize, env.PclnMeta.FtabSize, env.PclnMeta.FuncRecSize} {
@@ -65,44 +60,25 @@ func decode(w io.Writer, r io.Reader, size int64, known bool) error {
 		outputOff += n
 		return err
 	}
-	decodeText := func() error {
-		if err := copyRaw(env.TextOff - outputOff); err != nil {
+	for _, section := range sections {
+		if err := copyRaw(section.Offset - outputOff); err != nil {
 			return err
 		}
-		if env.TextSize > bodySize-inputOff {
-			return fmt.Errorf("encoded text too short")
+		n := section.Size
+		switch section.kind {
+		case "text":
+			err = bcj.DecodeTo(w, r, int64(n))
+		case "pcln":
+			n = env.XformLen
+			err = pcln.DecodeTo(w, r, int64(n), env.PclnMeta)
+		case "table":
+			err = transformTable(w, r, n, section.table, false)
 		}
-		if err := bcj.DecodeTo(w, r, int64(env.TextSize)); err != nil {
-			return fmt.Errorf("bcj decode: %w", err)
+		if err != nil {
+			return fmt.Errorf("%s decode: %w", section.kind, err)
 		}
-		inputOff += env.TextSize
-		outputOff += env.TextSize
-		return nil
-	}
-	decodePcln := func() error {
-		if err := copyRaw(env.PclnOff - outputOff); err != nil {
-			return err
-		}
-		if env.XformLen > bodySize-inputOff {
-			return fmt.Errorf("encoded pcln too short")
-		}
-		section := io.LimitReader(r, int64(env.XformLen))
-		if err := pcln.DecodeTo(w, section, int64(env.XformLen), env.PclnMeta); err != nil {
-			return fmt.Errorf("pcln decode: %w", err)
-		}
-		inputOff += env.XformLen
-		outputOff += env.PclnSize
-		return nil
-	}
-	first, second := decodeText, decodePcln
-	if env.PclnOff < env.TextOff {
-		first, second = decodePcln, decodeText
-	}
-	if err := first(); err != nil {
-		return err
-	}
-	if err := second(); err != nil {
-		return err
+		inputOff += n
+		outputOff += section.Size
 	}
 	return copyRaw(bodySize - inputOff)
 }

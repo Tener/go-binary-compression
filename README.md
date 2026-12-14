@@ -4,15 +4,35 @@ Lossless preprocessing for Go ELF binaries that improves downstream
 compression.
 
 - **BCJ** — x86-64 Branch/Call/Jump filter. Rewrites PC-relative CALL/JMP
-  displacements as absolute offsets so identical call targets produce
-  identical bytes.
+  displacements and RIP-relative MOV/LEA displacements as section-relative
+  targets.
 - **pcln** — `.gopclntab` transform. Splits the packed `pctab` into
   parallel val/pc streams, delta-encodes `ftab`, and column-splits each
   `_func` record into per-field streams with delta-varint on offset
-  columns.
+  columns. Adjacent function names share a prefix length and store a NUL-terminated
+  suffix. Tables with names longer than 64 KiB pass through verbatim.
 
-Only `.text` and `.gopclntab` are transformed; the rest passes through.
+- **ELF tables** — byte-shuffle 32-bit `.typelink` entries, delta-code
+  64-bit `.itablink` entries, and delta-code then byte-shuffle 64-bit
+  words in `.eh_frame_hdr`. Each 65,520-byte block decodes independently.
+
 `Decode` reverses the transform byte-for-byte.
+
+## Whole-file zstd -19 results
+
+| Layout | Reference helper | Teleport (387,264,920-byte ELF) |
+|---|---:|---:|
+| Original 64 KiB blocked layout | 3,197,371 | 65,434,630 |
+| RIP-relative text and function-name prefix coding | 3,132,006 | 59,827,149 |
+| Add only `.typelink` | 3,131,352 | 59,767,356 |
+| Add only `.itablink` | 3,132,285 | 59,804,048 |
+| Add only `.eh_frame_hdr` | 3,131,997 | 59,792,500 |
+| All three tables | 3,131,536 | 59,707,027 |
+
+Sizes include the envelope. Each individual table trial starts from the
+text and function-name layout. Streaming the final blobs from file to
+`io.Discard` allocated 1.08 MB for the helper and 2.23 MB for Teleport
+(total Go allocation volume).
 
 ## Measured results for the previous column layout
 
