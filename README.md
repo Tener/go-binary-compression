@@ -14,7 +14,7 @@ compression.
 Only `.text` and `.gopclntab` are transformed; the rest passes through.
 `Decode` reverses the transform byte-for-byte.
 
-## Measured results
+## Measured results for the previous column layout
 
 Four Linux amd64 Go ELFs:
 
@@ -78,23 +78,15 @@ import "github.com/Tener/go-binary-compression/pipeline"
 
 blob, err := pipeline.Encode(elfBytes)
 // compress blob with gzip/zstd/xz/zpaq, ship it…
-// …receiver decompresses to a seekable file
+// Feed the decompressor's output directly to the decoder.
+err = pipeline.DecodeStream(out, decompressed)
 ```
 
-Use `DecodeTo` to decode with bounded memory from a seekable source:
-
-```go
-in, err := os.Open("helper.xform")
-// handle err; close in when finished
-stat, err := in.Stat()
-// handle err
-err = pipeline.DecodeTo(out, in, stat.Size()) // out is an io.Writer
-```
-
-`DecodeTo` keeps fixed-size buffers regardless of file size or function
-count. It reads the pcln columns independently and rereads the function
-offset deltas instead of retaining the reconstructed tables. The encoded
-format is unchanged. A decode error may leave partial output in the writer.
+The encoded body stores 64 KiB column blocks in the order reconstruction
+first consumes them. It repeats function-offset deltas when records begin.
+Each of the 23 columns needs at most one block at a time, independent of
+input size. The encoder still processes the complete ELF in memory.
+A decode error may leave partial output in the writer.
 
 `Decode` is a convenience wrapper around `DecodeTo` that holds the input
 and returned output in memory:
@@ -104,12 +96,10 @@ recovered, err := pipeline.Decode(blob)
 // recovered is byte-identical to the original elfBytes
 ```
 
-On the reference helper, the original decoder allocated 45.1 MB per call;
-`DecodeTo` allocates about 0.37 MB. Appending passthrough data to grow the
-input from 9.1 MB to 149 MB leaves allocations unchanged. Synthetic pcln
-sections with 1,000 and 100,000 functions both allocate about 0.26 MB.
-These figures measure allocation volume, excluding the source and output
-storage; they are not process RSS measurements.
+On the reference helper, zstd -19 produced 3,190,514 bytes with the
+previous layout. Blocks of 16, 64 and 256 KiB produced 3,206,802,
+3,197,371 and 3,191,990 bytes respectively. The selected 64 KiB size
+adds 0.21% to compressed size.
 
 ### CLI
 
@@ -124,12 +114,8 @@ gzip -d < helper.xform.gz | gobc decode /dev/stdin restored
 cmp helper restored                        # confirms lossless round-trip
 ```
 
-`gobc decode` always spools its input to a temporary file in the system
-temporary directory (`os.TempDir`), including when the input is already
-a file. The spool is removed when decoding returns. This supports pipes
-and keeps RAM bounded, at the cost of temporary disk space equal to the
-encoded blob size and an additional write/read pass. The downstream
-compressor's decompression buffers are separate.
+Files and pipes decode in one pass. In-place decoding writes a temporary
+output beside the destination and renames it after successful decoding.
 Use `gobc decode - -` to read stdin and write stdout.
 
 ## Constraints

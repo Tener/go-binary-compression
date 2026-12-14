@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/Tener/go-binary-compression/pipeline"
 )
@@ -62,13 +63,7 @@ func main() {
 }
 
 func decodeFile(input, output string) error {
-	spool, err := os.CreateTemp("", "gobc-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(spool.Name())
-	defer spool.Close()
-
+	var err error
 	in := os.Stdin
 	if input != "-" && input != "/dev/stdin" {
 		in, err = os.Open(input)
@@ -76,26 +71,42 @@ func decodeFile(input, output string) error {
 			return err
 		}
 	}
-	size, copyErr := io.Copy(spool, in)
-	var closeErr error
 	if in != os.Stdin {
-		closeErr = in.Close()
-	}
-	if copyErr != nil {
-		return copyErr
-	}
-	if closeErr != nil {
-		return closeErr
+		defer in.Close()
 	}
 	out := os.Stdout
 	if output != "-" && output != "/dev/stdout" {
+		// Preserve in-place decoding when input and output share an inode.
+		info, err := in.Stat()
+		if err != nil {
+			return err
+		}
+		if dst, err := os.Stat(output); err == nil && os.SameFile(info, dst) {
+			temp, err := os.CreateTemp(filepath.Dir(output), ".gobc-*")
+			if err != nil {
+				return err
+			}
+			defer os.Remove(temp.Name())
+			err = pipeline.DecodeStream(temp, in)
+			if err == nil {
+				err = temp.Chmod(dst.Mode().Perm())
+			}
+			closeErr := temp.Close()
+			if err != nil {
+				return err
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			return os.Rename(temp.Name(), output)
+		}
 		out, err = os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
 		if err != nil {
 			return err
 		}
 	}
 	counted := countingWriter{w: out}
-	if err := pipeline.DecodeTo(&counted, spool, size); err != nil {
+	if err := pipeline.DecodeStream(&counted, in); err != nil {
 		if out != os.Stdout {
 			out.Close()
 		}
@@ -106,7 +117,7 @@ func decodeFile(input, output string) error {
 			return err
 		}
 	}
-	fmt.Fprintf(os.Stderr, "decoded %d → %d bytes\n", size, counted.n)
+	fmt.Fprintf(os.Stderr, "decoded %d bytes\n", counted.n)
 	return nil
 }
 

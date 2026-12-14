@@ -8,13 +8,55 @@ import (
 	"math"
 )
 
+// Blocks appear on the wire in first-use order during reconstruction. Each
+// column contributes up to blockSize bytes whenever its buffer runs dry.
+const blockSize = 64 * 1024
+
 type decodeStream struct {
-	*bufio.Reader
-	limit *io.LimitedReader
+	source  io.Reader
+	left    int64
+	block   []byte
+	pending []byte
 }
 
-func (s *decodeStream) remaining() int64 {
-	return s.limit.N + int64(s.Buffered())
+func (s *decodeStream) remaining() int64 { return s.left + int64(len(s.pending)) }
+
+func (s *decodeStream) refill() error {
+	if s.left == 0 {
+		return io.EOF
+	}
+	n := min(s.left, blockSize)
+	if s.block == nil {
+		s.block = make([]byte, n)
+	}
+	if _, err := io.ReadFull(s.source, s.block[:n]); err != nil {
+		return err
+	}
+	s.left -= n
+	s.pending = s.block[:n]
+	return nil
+}
+
+func (s *decodeStream) ReadByte() (byte, error) {
+	if len(s.pending) == 0 {
+		if err := s.refill(); err != nil {
+			return 0, err
+		}
+	}
+	b := s.pending[0]
+	s.pending = s.pending[1:]
+	return b, nil
+}
+
+func (s *decodeStream) Read(p []byte) (int, error) {
+	if len(s.pending) == 0 {
+		if err := s.refill(); err != nil {
+			return 0, err
+		}
+	}
+	n := copy(p, s.pending)
+	s.pending = s.pending[n:]
+	return n, nil
 }
 
 type deltaStream struct {
@@ -49,9 +91,14 @@ func (s *deltaStream) next() (uint32, error) {
 }
 
 // DecodeTo reconstructs .gopclntab into w using fixed-size buffers.
-// r must support independent reads of the column streams. size is the
-// exact transformed section length. Errors may leave partial output in w.
-func DecodeTo(w io.Writer, r io.ReaderAt, size int64, m Meta) error {
+// size is the exact transformed section length. Errors may leave partial output in w.
+func DecodeTo(w io.Writer, r io.Reader, size int64, m Meta) error {
+	return reconstruct(w, size, m, func(off, n int64) io.Reader { return r })
+}
+
+// Encode runs the same column traversal with independent sources, emitting
+// each block when reconstruction first requests it.
+func reconstruct(w io.Writer, size int64, m Meta, source func(off, n int64) io.Reader) error {
 	if size < 0 || m.Nfunc > math.MaxInt64/8-1 || m.FtabSize != (m.Nfunc+1)*8 {
 		return fmt.Errorf("invalid pcln size or function count")
 	}
@@ -86,7 +133,10 @@ func DecodeTo(w io.Writer, r io.ReaderAt, size int64, m Meta) error {
 		m.CuOffsetDLen, m.Nfunc * 4, m.Nfunc, m.Nfunc, m.Nfunc, m.Nfunc,
 		m.PcdataLen, m.FuncdataLen, m.GapLen, m.TrailingLen,
 	}
-	left := uint64(size)
+	if m.FDeltaLen > uint64(size) {
+		return io.ErrUnexpectedEOF
+	}
+	left := uint64(size) - m.FDeltaLen
 	for _, n := range lengths {
 		if n > left {
 			return fmt.Errorf("transformed pcln too short")
@@ -100,8 +150,7 @@ func DecodeTo(w io.Writer, r io.ReaderAt, size int64, m Meta) error {
 	streams := make([]*decodeStream, len(lengths))
 	var off int64
 	for i, n := range lengths {
-		limit := &io.LimitedReader{R: io.NewSectionReader(r, off, int64(n)), N: int64(n)}
-		streams[i] = &decodeStream{bufio.NewReaderSize(limit, 8*1024), limit}
+		streams[i] = &decodeStream{source: source(off, int64(n)), left: int64(n)}
 		off += int64(n)
 	}
 	out := bufio.NewWriterSize(w, 32*1024)
@@ -191,12 +240,8 @@ func DecodeTo(w io.Writer, r io.ReaderAt, size int64, m Meta) error {
 	if streams[3].remaining() != 0 || streams[4].remaining() != 0 {
 		return fmt.Errorf("unused ftab deltas")
 	}
-	// Re-read the funcoff deltas to place records, avoiding a stored ftab.
-	fdelta := io.NewSectionReader(r,
-		int64(m.HeaderSize+m.ValLen+m.PcLen+m.EDeltaLen), int64(m.FDeltaLen))
-	streams[4].limit.N = int64(m.FDeltaLen)
-	streams[4].limit.R = fdelta
-	streams[4].Reset(streams[4].limit)
+	// The wire repeats the offset column here to place records in one pass.
+	streams[4] = &decodeStream{source: source(int64(m.HeaderSize+m.ValLen+m.PcLen+m.EDeltaLen), int64(m.FDeltaLen)), left: int64(m.FDeltaLen)}
 	funcs = deltaStream{decodeStream: streams[4]}
 	var cols [14]deltaStream
 	for i := range cols {

@@ -63,6 +63,7 @@ func FuzzDecodeTo(f *testing.F) {
 				env.TextOff = 6
 				env.PclnOff = 6 + env.TextSize + 3
 			}
+			env.BodySize = uint64(len(xformed) + len(text) + len("prefixgapsuffix"))
 			if err := binary.Write(&blob, binary.LittleEndian, env); err != nil {
 				f.Fatal(err)
 			}

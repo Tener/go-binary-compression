@@ -44,6 +44,7 @@ func TestDecodeToSectionOrders(t *testing.T) {
 			env.TextOff = uint64(len(prefix))
 			env.PclnOff = env.TextOff + env.TextSize + uint64(len(gap))
 		}
+		env.BodySize = uint64(len(xformed) + len(text) + len("prefixgapsuffix"))
 		if err := binary.Write(&blob, binary.LittleEndian, env); err != nil {
 			t.Fatal(err)
 		}
@@ -149,6 +150,7 @@ func BenchmarkDecodeReference(b *testing.B) {
 		// the section layout or allocating it inside the measured loop.
 		input := make([]byte, len(blob)+(copies-1)*len(raw))
 		copy(input, blob)
+		binary.LittleEndian.PutUint64(input, uint64(len(input)-(Envelope{}).Size()))
 		b.Run("DecodeTo/"+strconv.Itoa(copies)+"x", func(b *testing.B) {
 			b.ReportAllocs()
 			b.SetBytes(int64(len(raw) * copies))

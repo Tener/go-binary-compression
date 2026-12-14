@@ -9,7 +9,7 @@ import (
 	"github.com/Tener/go-binary-compression/pipeline"
 )
 
-func TestDecodeFileSpooling(t *testing.T) {
+func TestDecodeFile(t *testing.T) {
 	raw, err := os.ReadFile("../../testdata/helper_linux_amd64")
 	if err != nil {
 		t.Fatal(err)
@@ -19,7 +19,7 @@ func TestDecodeFileSpooling(t *testing.T) {
 		t.Fatal(err)
 	}
 	temp := t.TempDir()
-	t.Setenv("TMPDIR", temp)
+	t.Setenv("TMPDIR", filepath.Join(temp, "missing"))
 	files := t.TempDir()
 	input := filepath.Join(files, "encoded")
 	output := filepath.Join(files, "decoded")
@@ -44,11 +44,17 @@ func TestDecodeFileSpooling(t *testing.T) {
 	if err := os.WriteFile(input, blob, 0644); err != nil {
 		t.Fatal(err)
 	}
-	in, err := os.Open(input)
+	in, feed, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer in.Close()
+	sent := make(chan error, 1)
+	go func() {
+		_, err := feed.Write(blob)
+		feed.Close()
+		sent <- err
+	}()
 	output = filepath.Join(files, "stdout")
 	out, err := os.Create(output)
 	if err != nil {
@@ -58,6 +64,10 @@ func TestDecodeFileSpooling(t *testing.T) {
 	os.Stdin, os.Stdout = in, out
 	decodeErr := decodeFile("-", "-")
 	os.Stdin, os.Stdout = oldIn, oldOut
+	in.Close()
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
 	closeErr := out.Close()
 	if decodeErr != nil {
 		t.Fatal(decodeErr)

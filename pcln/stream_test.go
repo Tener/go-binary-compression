@@ -15,11 +15,14 @@ func TestDecodeToPctabBytes(t *testing.T) {
 		raw := make([]byte, size)
 		random.Read(raw)
 		val, pc := pctabParse(raw)
-		encoded := append(bytes.Clone(val), pc...)
-		encoded = append(encoded, 0, 0) // one entryoff and one funcoff
+		columns := append(append(bytes.Clone(val), pc...), 0, 0)
 		m := Meta{
 			ValLen: uint64(len(val)), PcLen: uint64(len(pc)),
 			PctabSize: uint64(size), EDeltaLen: 1, FDeltaLen: 1, FtabSize: 8,
+		}
+		encoded, _, err := interleaveBlocks(columns, m)
+		if err != nil {
+			t.Fatal(err)
 		}
 		var out bytes.Buffer
 		if err := DecodeTo(&out, bytes.NewReader(encoded), int64(len(encoded)), m); err != nil {

@@ -24,6 +24,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 )
 
 // Magic118 is the pclntab magic introduced in Go 1.18.
@@ -157,7 +158,16 @@ func Encode(data []byte) ([]byte, Meta, error) {
 		GapLen:       uint64(len(fr.gap)),
 		TrailingLen:  uint64(len(fr.trailing)),
 	}
-	return out.Bytes(), meta, nil
+	return interleaveBlocks(out.Bytes(), meta)
+}
+
+func interleaveBlocks(data []byte, meta Meta) ([]byte, Meta, error) {
+	var wire bytes.Buffer
+	columns := bytes.NewReader(data)
+	err := reconstruct(io.Discard, int64(len(data))+int64(meta.FDeltaLen), meta, func(off, n int64) io.Reader {
+		return io.TeeReader(io.NewSectionReader(columns, off, n), &wire)
+	})
+	return wire.Bytes(), meta, err
 }
 
 // Decode reverses Encode, reconstructing the original .gopclntab bytes.

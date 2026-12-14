@@ -24,6 +24,7 @@ import (
 // Envelope is the fixed-size prefix of every encoded blob. It is stored in
 // little-endian binary form (see Envelope{}.Size()).
 type Envelope struct {
+	BodySize uint64
 	TextOff  uint64
 	TextSize uint64
 	PclnOff  uint64
@@ -61,6 +62,7 @@ func Encode(rawELF []byte) ([]byte, error) {
 	}
 
 	env := Envelope{
+		BodySize: uint64(len(rawELF)) - ps.Size + uint64(len(xformedPcln)),
 		TextOff:  ts.Offset,
 		TextSize: ts.Size,
 		PclnOff:  ps.Offset,

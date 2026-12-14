@@ -52,7 +52,7 @@ func FuzzDecodeTo(f *testing.F) {
 	} {
 		val, pc := pctabParse(pctab)
 		data := append(bytes.Clone(val), pc...)
-		data = append(data, 0, 0)
+		data = append(data, 0, 0, 0)
 		m := Meta{
 			ValLen: uint64(len(val)), PcLen: uint64(len(pc)), PctabSize: uint64(len(pctab)),
 			EDeltaLen: 1, FDeltaLen: 1, FtabSize: 8,

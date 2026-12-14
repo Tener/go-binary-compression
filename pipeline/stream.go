@@ -10,19 +10,23 @@ import (
 	"github.com/Tener/go-binary-compression/pcln"
 )
 
-// DecodeTo reverses Encode into w using fixed-size buffers. r must support
-// random access, and size must be the exact encoded blob length.
-// Errors may leave partial output in w.
-func DecodeTo(w io.Writer, r io.ReaderAt, size int64) error {
+// DecodeTo decodes an encoded blob of known length.
+func DecodeTo(w io.Writer, r io.Reader, size int64) error {
+	return decode(w, r, size, true)
+}
+
+// DecodeStream decodes one complete blob from a sequential source.
+func DecodeStream(w io.Writer, r io.Reader) error { return decode(w, r, 0, false) }
+
+func decode(w io.Writer, r io.Reader, size int64, known bool) error {
 	var env Envelope
-	hdrSize := int64(env.Size())
-	if size < hdrSize {
-		return fmt.Errorf("blob too short for envelope (need %d, got %d)", hdrSize, size)
-	}
-	if err := binary.Read(io.NewSectionReader(r, 0, hdrSize), binary.LittleEndian, &env); err != nil {
+	if err := binary.Read(r, binary.LittleEndian, &env); err != nil {
 		return fmt.Errorf("read envelope: %w", err)
 	}
-	bodySize := uint64(size - hdrSize)
+	bodySize := env.BodySize
+	if bodySize > math.MaxInt64-uint64(env.Size()) || known && size != int64(bodySize)+int64(env.Size()) {
+		return fmt.Errorf("invalid encoded size")
+	}
 	if env.XformLen > bodySize || env.PclnSize > math.MaxInt64-(bodySize-env.XformLen) {
 		return fmt.Errorf("invalid transformed or original pcln size")
 	}
@@ -53,7 +57,7 @@ func DecodeTo(w io.Writer, r io.ReaderAt, size int64) error {
 		if n > bodySize-inputOff {
 			return fmt.Errorf("encoded body too short")
 		}
-		copied, err := io.CopyBuffer(w, io.NewSectionReader(r, hdrSize+int64(inputOff), int64(n)), scratch)
+		copied, err := io.CopyBuffer(w, io.LimitReader(r, int64(n)), scratch)
 		if err == nil && copied != int64(n) {
 			err = io.ErrUnexpectedEOF
 		}
@@ -68,7 +72,7 @@ func DecodeTo(w io.Writer, r io.ReaderAt, size int64) error {
 		if env.TextSize > bodySize-inputOff {
 			return fmt.Errorf("encoded text too short")
 		}
-		if err := bcj.DecodeTo(w, io.NewSectionReader(r, hdrSize+int64(inputOff), int64(env.TextSize)), int64(env.TextSize)); err != nil {
+		if err := bcj.DecodeTo(w, r, int64(env.TextSize)); err != nil {
 			return fmt.Errorf("bcj decode: %w", err)
 		}
 		inputOff += env.TextSize
@@ -82,7 +86,7 @@ func DecodeTo(w io.Writer, r io.ReaderAt, size int64) error {
 		if env.XformLen > bodySize-inputOff {
 			return fmt.Errorf("encoded pcln too short")
 		}
-		section := io.NewSectionReader(r, hdrSize+int64(inputOff), int64(env.XformLen))
+		section := io.LimitReader(r, int64(env.XformLen))
 		if err := pcln.DecodeTo(w, section, int64(env.XformLen), env.PclnMeta); err != nil {
 			return fmt.Errorf("pcln decode: %w", err)
 		}
