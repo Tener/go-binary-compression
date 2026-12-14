@@ -16,6 +16,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"sort"
 
 	"github.com/Tener/go-binary-compression/bcj"
@@ -97,7 +98,12 @@ func Encode(rawELF []byte) ([]byte, error) {
 	env.XformLen = uint64(len(xformedPcln))
 	env.BodySize = uint64(len(rawELF)) - ps.Size + env.XformLen
 	env.PclnMeta = meta
+	headerSize := env.Size()
+	if env.BodySize > uint64(math.MaxInt-headerSize) {
+		return nil, fmt.Errorf("encoded ELF too large")
+	}
 	var out bytes.Buffer
+	out.Grow(headerSize + int(env.BodySize))
 	if err := binary.Write(&out, binary.LittleEndian, env); err != nil {
 		return nil, err
 	}
@@ -109,9 +115,9 @@ func Encode(rawELF []byte) ([]byte, error) {
 		raw := rawELF[section.Offset:off]
 		switch section.kind {
 		case "text":
-			text := bytes.Clone(raw)
-			bcj.Encode(text)
-			out.Write(text)
+			start := out.Len()
+			out.Write(raw)
+			bcj.Encode(out.Bytes()[start:])
 		case "pcln":
 			out.Write(xformedPcln)
 		case "table":
