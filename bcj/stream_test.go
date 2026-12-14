@@ -31,3 +31,16 @@ func TestDecodeToTruncated(t *testing.T) {
 		t.Fatal("expected truncated input error")
 	}
 }
+
+func TestRIPBoundary(t *testing.T) {
+	for i := 65520; i < 65550; i++ {
+		raw := make([]byte, 65600)
+		copy(raw[i:], []byte{0x48, 0x8d, 0x05, 0xe8, 0xe9, 0, 0, 0xe9, 1, 2, 3, 4})
+		encoded := bytes.Clone(raw)
+		Encode(encoded)
+		var out bytes.Buffer
+		if err := DecodeTo(&out, bytes.NewReader(encoded), int64(len(raw))); err != nil || !bytes.Equal(out.Bytes(), raw) {
+			t.Fatalf("offset %d: %v", i, err)
+		}
+	}
+}

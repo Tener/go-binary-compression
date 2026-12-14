@@ -21,10 +21,12 @@ import "encoding/binary"
 // to an absolute offset within buf.
 func Encode(buf []byte) {
 	apply(buf, true, 0)
+	applyRIP(buf, true, 0)
 }
 
 // Decode reverses Encode.
 func Decode(buf []byte) {
+	applyRIP(buf, false, 0)
 	apply(buf, false, 0)
 }
 
@@ -48,6 +50,25 @@ func apply(buf []byte, encode bool, pos uint32) int {
 		}
 		binary.LittleEndian.PutUint32(buf[i+1:], next)
 		i += 5
+	}
+	return i
+}
+
+// applyRIP normalizes disp32 in REX.W MOV/LEA with RIP-relative ModR/M.
+func applyRIP(buf []byte, encode bool, pos uint32) int {
+	i := 0
+	for i+7 <= len(buf) {
+		if buf[i]&0xf8 != 0x48 || (buf[i+1] != 0x8d && buf[i+1] != 0x8b && buf[i+1] != 0x89) || buf[i+2]&0xc7 != 5 {
+			i++
+			continue
+		}
+		operand := buf[i+3:]
+		i += 7
+		delta := pos + uint32(i)
+		if !encode {
+			delta = 0 - delta
+		}
+		binary.LittleEndian.PutUint32(operand, binary.LittleEndian.Uint32(operand)+delta)
 	}
 	return i
 }
