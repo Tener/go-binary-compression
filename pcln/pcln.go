@@ -34,15 +34,16 @@ const Magic118 = 0xFFFFFFF1
 // transform. Callers should store it alongside (or concatenated with) the
 // transformed byte stream.
 type Meta struct {
-	Nfunc       uint64
-	ValLen      uint64
-	PcLen       uint64
-	EDeltaLen   uint64
-	FDeltaLen   uint64
-	PctabSize   uint64
-	FtabSize    uint64
-	FuncRecSize uint64
-	HeaderSize  uint64 // original pcln offset up to start of pctab
+	NameOffset, NameSize, EncodedNames uint64
+	Nfunc                              uint64
+	ValLen                             uint64
+	PcLen                              uint64
+	EDeltaLen                          uint64
+	FDeltaLen                          uint64
+	PctabSize                          uint64
+	FtabSize                           uint64
+	FuncRecSize                        uint64
+	HeaderSize                         uint64 // original pcln offset up to start of pctab
 
 	// Column-split funcRec metadata. When a field's delta-varint encoding is
 	// used, the *DLen field carries the encoded byte length; otherwise the
@@ -111,7 +112,16 @@ func Encode(data []byte) ([]byte, Meta, error) {
 	cuOffsetD := deltaVarintCol(fr.cols[8])
 
 	var out bytes.Buffer
-	out.Write(data[:h.PctabOffset])
+	var nameOffset, nameSize, encodedNames uint64
+	if h.FuncnameOffset <= h.CuOffset && h.CuOffset <= h.PctabOffset {
+		table := data[h.FuncnameOffset:h.CuOffset]
+		if names := encodeNames(table); len(names) > 0 && len(names) < len(table) {
+			nameOffset, nameSize, encodedNames = h.FuncnameOffset, uint64(len(table)), uint64(len(names))
+			out.Write(data[:nameOffset])
+			out.Write(names)
+		}
+	}
+	out.Write(data[nameOffset+nameSize : h.PctabOffset])
 	out.Write(val)
 	out.Write(pc)
 	out.Write(edelta)
@@ -137,6 +147,7 @@ func Encode(data []byte) ([]byte, Meta, error) {
 	out.Write(fr.trailing)
 
 	meta := Meta{
+		NameOffset: nameOffset, NameSize: nameSize, EncodedNames: encodedNames,
 		Nfunc:       uint64(nfunc),
 		ValLen:      uint64(len(val)),
 		PcLen:       uint64(len(pc)),

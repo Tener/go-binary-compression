@@ -126,8 +126,12 @@ func reconstruct(w io.Writer, size int64, m Meta, source func(off, n int64) io.R
 	if recordBytes != 0 {
 		return fmt.Errorf("function record stream sizes do not match")
 	}
+	if m.NameOffset > m.HeaderSize || m.NameSize > m.HeaderSize-m.NameOffset || m.EncodedNames > m.NameSize {
+		return fmt.Errorf("invalid function name table sizes")
+	}
+	headerLen := m.HeaderSize - m.NameSize + m.EncodedNames
 	lengths := []uint64{
-		m.HeaderSize, m.ValLen, m.PcLen, m.EDeltaLen, m.FDeltaLen,
+		headerLen, m.ValLen, m.PcLen, m.EDeltaLen, m.FDeltaLen,
 		m.EntryOffDLen, m.NameOffDLen, m.Nfunc * 4, m.Nfunc * 4,
 		m.PcspDLen, m.PcfileDLen, m.PclnDLen, m.Nfunc * 4,
 		m.CuOffsetDLen, m.Nfunc * 4, m.Nfunc, m.Nfunc, m.Nfunc, m.Nfunc,
@@ -172,7 +176,15 @@ func reconstruct(w io.Writer, size int64, m Meta, source func(off, n int64) io.R
 		}
 		return nil
 	}
-	if err := copyStream(streams[0], m.HeaderSize); err != nil {
+	if err := copyStream(streams[0], m.NameOffset); err != nil {
+		return err
+	}
+	if m.NameSize != 0 {
+		if err := decodeNames(out, streams[0], m.EncodedNames, m.NameSize); err != nil {
+			return err
+		}
+	}
+	if err := copyStream(streams[0], m.HeaderSize-m.NameSize-m.NameOffset); err != nil {
 		return err
 	}
 
@@ -241,7 +253,7 @@ func reconstruct(w io.Writer, size int64, m Meta, source func(off, n int64) io.R
 		return fmt.Errorf("unused ftab deltas")
 	}
 	// The wire repeats the offset column here to place records in one pass.
-	streams[4] = &decodeStream{source: source(int64(m.HeaderSize+m.ValLen+m.PcLen+m.EDeltaLen), int64(m.FDeltaLen)), left: int64(m.FDeltaLen)}
+	streams[4] = &decodeStream{source: source(int64(headerLen+m.ValLen+m.PcLen+m.EDeltaLen), int64(m.FDeltaLen)), left: int64(m.FDeltaLen)}
 	funcs = deltaStream{decodeStream: streams[4]}
 	var cols [14]deltaStream
 	for i := range cols {
